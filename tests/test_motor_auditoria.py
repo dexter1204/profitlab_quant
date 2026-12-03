@@ -233,19 +233,29 @@ def test_delta_surface_cambia_con_el_open_interest_y_sigue_la_formula(monkeypatc
     spots = {"QQQ": 600.0, "GLD": 250.0}
     chains = {"QQQ": _chain(600.0, oi_scale=2.0), "GLD": _chain(250.0, oi_scale=2.0)}
     monkeypatch.setattr(main, "_options", _fake_options(spots, chains))
+    from profitlab import exposures, greeks, timeutil
+    asof = timeutil.now_utc()
+    monkeypatch.setattr(timeutil, "now_utc", lambda: asof)     # T idéntica en motor y test
     d = main.delta_surface("QQQ", kind="net", exp=3, window=10, v=2)
+    assert d["dex_convention"] == "oi_net"
 
-    # Recalcula a mano una celda: Σ signo × delta_BS × OI × 100 × spot
-    from profitlab import exposures, greeks
+    # Recalcula a mano una celda: Σ delta_BS × OI × 100 × spot (delta neta del OI,
+    # cada opción con su propio signo), T hasta las 16:00 NY del vencimiento.
     ch = chains["QQQ"]
     k, e = d["strikes"][5], pd.Timestamp(d["expiries"][1])
-    asof = pd.Timestamp.now("UTC").tz_localize(None).normalize()
-    t = max((e - asof).total_seconds() / 86400.0, 1.0) / 365.0
-    exp_val = 0.0
+    t = float(timeutil.year_fraction([e], asof)[0])
+    exp_val = exp_call = exp_put = 0.0
     for r in ch[(ch["strike"] == k) & (ch["expiry"] == e)].itertuples():
-        dl = greeks.delta(600.0, k, t, 0.045, r.iv, 0.0, r.type)
-        exp_val += (-1.0 if r.type == "call" else 1.0) * dl * r.oi * 100.0 * 600.0
+        v_ = greeks.delta(600.0, k, t, 0.045, r.iv, 0.0, r.type) * r.oi * 100.0 * 600.0
+        exp_val += v_
+        if r.type == "call":
+            exp_call += v_
+        else:
+            exp_put += v_
     assert d["z"][5][1] == pytest.approx(exp_val, rel=1e-9)
+    assert d["z_call"][5][1] == pytest.approx(exp_call, rel=1e-9)
+    assert d["z_put"][5][1] == pytest.approx(exp_put, rel=1e-9)
+    assert d["z_net"] == d["z"]
 
     # Duplicar el OI duplica la superficie (es exposición, no un delta teórico)
     main._CACHE.clear()
@@ -384,7 +394,8 @@ def test_fill_from_quotes_usa_el_precio_real_del_contrato():
     from profitlab import greeks, iv as ivmod
     asof = pd.Timestamp.now("UTC").tz_localize(None).normalize()
     exp = asof + pd.Timedelta(days=30)
-    t = 30 / 365
+    from profitlab import timeutil
+    t = float(timeutil.year_fraction([exp], asof)[0])   # misma T que el motor (16:00 NY)
     p_call = float(greeks.price(100, 105, t, 0.045, 0.40, 0, "call"))
     ch = pd.DataFrame({
         "strike": [100.0, 105.0], "expiry": [exp, exp], "type": ["call", "call"],
@@ -490,7 +501,8 @@ def test_paridad_con_la_cadena_recupera_el_spot_real():
     rows = []
     for d in (1, 4, 30):
         exp = asof + pd.Timedelta(days=d)
-        t = max(d, 1) / 365
+        from profitlab import timeutil
+        t = float(timeutil.year_fraction([exp], asof)[0])
         for k in np.arange(6900, 7450, 25.0):
             for kind in ("call", "put"):
                 p = float(greeks.price(S, k, t, r, 0.18, 0, kind))

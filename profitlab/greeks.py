@@ -91,6 +91,18 @@ def theta(spot, strike, t, r, sigma, q=0.0, kind="call"):
     return term1 + r * strike * disc_r * norm.cdf(-d2) - q * spot * disc_q * norm.cdf(-d1)
 
 
+def rho(spot, strike, t, r, sigma, q=0.0, kind="call"):
+    """d(price)/d(r) per 1.0 change in r. Divide by 100 for the per-point
+    (1 pp) convention."""
+    _, d2 = _d1_d2(spot, strike, t, r, sigma, q)
+    strike = np.asarray(strike, dtype=float)
+    t = np.asarray(t, dtype=float)
+    disc_r = np.exp(-r * t)
+    if kind == "call":
+        return strike * t * disc_r * norm.cdf(d2)
+    return -strike * t * disc_r * norm.cdf(-d2)
+
+
 def vanna(spot, strike, t, r, sigma, q=0.0):
     """d(delta)/d(sigma) = d(vega)/d(spot). Same for calls and puts."""
     d1, d2 = _d1_d2(spot, strike, t, r, sigma, q)

@@ -23,9 +23,20 @@ services:
       - key: ALLOWED_ORIGINS
         value: "*"      # token-protected API; "*" avoids CORS origin issues
       # ── access via the Aula Virtual (coupon / payment) ──
+      # ── Options Analytics (E6): snapshots históricos del smile/skew ──
+      # El disco de Render es efímero: sin `disk` los snapshots se pierden en
+      # cada deploy. Con el disco de abajo (1 GB) persisten.
+      - key: PROFITLAB_SNAPSHOT_DB
+        value: sqlite:////var/data/options_snapshots.db
+      - key: PROFITLAB_SNAPSHOT_TICKERS
+        value: QQQ,SPY,NAS100,US500,IWM,GLD,DIA
       - key: AULA_API_BASE
         value: https://profitlab-academy.com/aulavirtual/api
       - key: JWT_SECRET
         sync: false        # = the 'jwt_secret' from your Aula's api/config.php
                            # (lets the backend validate sessions locally; the
                            #  Aula API is blocked server-side by SiteGround)
+    disk:
+      name: quant-data
+      mountPath: /var/data
+      sizeGB: 1

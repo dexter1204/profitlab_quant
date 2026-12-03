@@ -34,3 +34,6 @@ Quantower.exe
 # Capturas sueltas de trabajo
 drift.png
 drift rayado.png
+
+# snapshots de Options Analytics (sqlite local)
+data/

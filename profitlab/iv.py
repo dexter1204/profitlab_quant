@@ -80,7 +80,7 @@ def fill_from_quotes(chain: pd.DataFrame, spot: float, asof: pd.Timestamp,
                      r: float = 0.045, q: float = 0.0) -> tuple[pd.DataFrame, dict]:
     """IV de los contratos SIN IV del proveedor, calculada desde su precio
     (mid bid/ask; si no, último) invirtiendo Black-Scholes con el mismo T que
-    usan las griegas (máx(días, 1)/365). Nada se inventa: si el precio no es
+    usan las griegas (profitlab.timeutil.year_fraction). Nada se inventa: si el precio no es
     coherente queda la mediana del vencimiento (como antes) o NaN.
 
     Añade `iv_source`: 'vendor' | 'quotes' | 'median' | 'none'."""
@@ -94,8 +94,8 @@ def fill_from_quotes(chain: pd.DataFrame, spot: float, asof: pd.Timestamp,
     ask = pd.to_numeric(df.get("ask"), errors="coerce")
     mid = (bid + ask) / 2.0
     px = mid.where((bid > 0) & (ask > 0) & (ask >= bid)).fillna(pd.to_numeric(df.get("last"), errors="coerce"))
-    days = (pd.to_datetime(df["expiry"]) - asof).dt.total_seconds() / 86400.0
-    t = np.maximum(days.to_numpy(), 1.0) / 365.0
+    from . import timeutil
+    t = timeutil.year_fraction(df["expiry"], asof)
     solved = np.full(len(df), np.nan)
     if vendor_missing.any():
         idx = np.nonzero(vendor_missing)[0]
@@ -147,7 +147,8 @@ def parity_spot(chain: pd.DataFrame, spot_guess: float, asof: pd.Timestamp,
         return None
     exp_idx = pd.to_datetime(piv.index.get_level_values(0))
     k = piv.index.get_level_values(1).to_numpy(float)
-    t = np.maximum((exp_idx - asof).total_seconds().to_numpy() / 86400.0, 1.0) / 365.0
+    from . import timeutil
+    t = timeutil.year_fraction(exp_idx, asof)
     s = piv["call"].to_numpy(float) - piv["put"].to_numpy(float) + k * np.exp(-r * t)
     s = s[np.isfinite(s) & (s > 0)]
     return float(np.median(s)) if len(s) >= 3 else None

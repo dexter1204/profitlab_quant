@@ -82,7 +82,12 @@ def price_history_batch(tickers: list[str], period: str = "1y") -> dict[str, pd.
 
 
 def spot(ticker: str) -> float:
-    return float(price_history(ticker, period="5d").iloc[-1])
+    # Yahoo a veces añade una fila vacía (NaN) para la sesión en curso fuera de
+    # horario: se toma el último cierre válido.
+    px = price_history(ticker, period="5d").dropna()
+    if not len(px):
+        raise RuntimeError(f"Yahoo no devolvió precio para {ticker!r}")
+    return float(px.iloc[-1])
 
 
 def intraday_bars(ticker: str, interval: str = "1m", period: str = "1d") -> pd.DataFrame:

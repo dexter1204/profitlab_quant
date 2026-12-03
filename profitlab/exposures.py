@@ -22,8 +22,25 @@ import numpy as np
 import pandas as pd
 
 from . import greeks
+from . import timeutil
 
-CONTRACT_MULT = 100.0  # US equity options
+CONTRACT_MULT = 100.0  # US equity options (por defecto si la cadena no trae `mult`)
+
+# Convenciones de DEX (ver METODOLOGIA.md §DEX). El signo de la posición de los
+# dealers NO es observable en el open interest: cualquier "DEX de dealers" es un
+# SUPUESTO. Por eso la vista por defecto es la delta neta del OI, que no supone nada.
+DEX_CONVENTIONS = {
+    # Σ Δ·OI·mult·S con el signo propio de cada opción (calls +, puts −):
+    # delta neta del interés abierto, sin suponer quién está largo o corto.
+    "oi_net": "Delta neta del open interest (Σ Δ·OI·mult·S; calls +, puts −). "
+              "No supone quién está largo o corto.",
+    # Mismo supuesto que el GEX: dealers LARGOS en calls y CORTOS en puts.
+    # Con un signo fijo por tipo, la exposición resulta de un solo signo por
+    # construcción (aquí ≥ 0); lo informativo es su magnitud por strike.
+    "dealer": "SUPUESTO de dealers largos en calls y cortos en puts (coherente "
+              "con el GEX). Estimación, no posición observada.",
+}
+DEFAULT_DEX_CONVENTION = "oi_net"
 
 
 @dataclass
@@ -37,11 +54,22 @@ class ChainContext:
     # numbers identical to other Polygon-based tools. Falls back to the BS
     # recompute per-contract wherever a vendor greek is missing/NaN.
     use_vendor_greeks: bool = False
+    # Convención del DEX: "oi_net" (por defecto) | "dealer" — ver DEX_CONVENTIONS.
+    dex_convention: str = DEFAULT_DEX_CONVENTION
 
 
 def _time_to_expiry(expiries: pd.Series, asof: pd.Timestamp) -> np.ndarray:
-    days = (pd.to_datetime(expiries) - asof).dt.total_seconds() / 86400.0
-    return np.maximum(days.to_numpy(), 1.0) / 365.0
+    """T en años hasta las 16:00 NY del vencimiento (ver profitlab.timeutil)."""
+    return timeutil.year_fraction(expiries, asof)
+
+
+def _mult(chain: pd.DataFrame) -> np.ndarray:
+    """Multiplicador por contrato: `mult` de la cadena (acciones por contrato,
+    p. ej. contratos ajustados por splits) o 100 si el proveedor no lo da."""
+    if "mult" in chain.columns:
+        m = pd.to_numeric(chain["mult"], errors="coerce").to_numpy(dtype=float)
+        return np.where(np.isfinite(m) & (m > 0), m, CONTRACT_MULT)
+    return np.full(len(chain), CONTRACT_MULT)
 
 
 def _dealer_sign(kind: pd.Series) -> np.ndarray:
@@ -78,11 +106,12 @@ def gex_per_contract(chain: pd.DataFrame, ctx: ChainContext) -> np.ndarray:
         if vg is not None:
             g = np.where(np.isfinite(vg), vg, g)   # BS fallback where missing
     sign = np.where(is_call, 1.0, -1.0)
-    return sign * g * CONTRACT_MULT * ctx.spot * ctx.spot * 0.01
+    return sign * g * _mult(chain) * ctx.spot * ctx.spot * 0.01
 
 
 def dex_per_contract(chain: pd.DataFrame, ctx: ChainContext) -> np.ndarray:
-    """DEX per contract in dollar-delta (delta * multiplier * spot)."""
+    """DEX per contract in dollar-delta (delta * multiplier * spot), con la
+    convención `ctx.dex_convention` (ver DEX_CONVENTIONS)."""
     t, is_call, strike, iv, _ = _prep(chain, ctx)
     d_call = greeks.delta(ctx.spot, strike, t, ctx.r, iv, ctx.q, "call")
     d_put = greeks.delta(ctx.spot, strike, t, ctx.r, iv, ctx.q, "put")
@@ -91,9 +120,14 @@ def dex_per_contract(chain: pd.DataFrame, ctx: ChainContext) -> np.ndarray:
         vd = _vendor_col(chain, "delta")   # vendor delta is already call/put-signed
         if vd is not None:
             d = np.where(np.isfinite(vd), vd, d)
-    # Dealer short call → -delta_call exposure; dealer long put → +delta_put.
-    sign = np.where(is_call, -1.0, 1.0)
-    return sign * d * CONTRACT_MULT * ctx.spot
+    conv = ctx.dex_convention if ctx.dex_convention in DEX_CONVENTIONS else DEFAULT_DEX_CONVENTION
+    if conv == "dealer":
+        # Dealer largo call → +Δcall; dealer corto put → −Δput (mismo supuesto que el GEX).
+        sign = np.where(is_call, 1.0, -1.0)
+    else:
+        # Delta neta del OI: el delta con su propio signo (calls > 0, puts < 0).
+        sign = np.ones(len(d))
+    return sign * d * _mult(chain) * ctx.spot
 
 
 def _by_strike(chain: pd.DataFrame, values: np.ndarray) -> pd.DataFrame:
@@ -137,22 +171,22 @@ def dex_by_strike_expiry(chain: pd.DataFrame, ctx: ChainContext) -> pd.DataFrame
     return _by_strike_expiry(chain, dex_per_contract(chain, ctx)).rename(columns={"value": "dex"})
 
 
+def _greek_by_strike(chain: pd.DataFrame, ctx: ChainContext, name: str) -> pd.DataFrame:
+    # Misma convención que el DEX (ctx.dex_convention); antes vanna/charm usaban
+    # el signo opuesto al GEX. Unidades en options_analytics.UNITS.
+    from . import options_analytics as oa
+    ex = oa.contract_exposures(chain, ctx, ctx.dex_convention)
+    return ex.groupby("strike", as_index=False)[name].sum().sort_values("strike")
+
+
 def vanna_by_strike(chain: pd.DataFrame, ctx: ChainContext) -> pd.DataFrame:
-    t, is_call, strike, iv, _ = _prep(chain, ctx)
-    v = greeks.vanna(ctx.spot, strike, t, ctx.r, iv, ctx.q)
-    sign = np.where(is_call, -1.0, 1.0)
-    values = sign * v * CONTRACT_MULT * ctx.spot
-    return _by_strike(chain, values).rename(columns={"value": "vanna"})
+    """USD de delta por 1 punto de volatilidad, por strike."""
+    return _greek_by_strike(chain, ctx, "vanna")
 
 
 def charm_by_strike(chain: pd.DataFrame, ctx: ChainContext) -> pd.DataFrame:
-    t, is_call, strike, iv, _ = _prep(chain, ctx)
-    c_call = greeks.charm(ctx.spot, strike, t, ctx.r, iv, ctx.q, "call")
-    c_put = greeks.charm(ctx.spot, strike, t, ctx.r, iv, ctx.q, "put")
-    c = np.where(is_call, c_call, c_put)
-    sign = np.where(is_call, -1.0, 1.0)
-    values = sign * c * CONTRACT_MULT * ctx.spot / 365.0  # per calendar day
-    return _by_strike(chain, values).rename(columns={"value": "charm"})
+    """USD de delta por día natural, por strike."""
+    return _greek_by_strike(chain, ctx, "charm")
 
 
 def delta_surface(
@@ -229,7 +263,8 @@ def iv_by_expiry(chain: pd.DataFrame, spot: float, atm_window: int = 3) -> pd.Da
             "skew": (put_iv - call_iv) if np.isfinite(put_iv - call_iv) else 0.0,
         })
     df_out = pd.DataFrame(out).sort_values("expiry")
-    df_out["dte"] = (df_out["expiry"] - df_out["expiry"].min()).dt.days
+    # Días desde HOY (NY); antes se medía desde el primer vencimiento.
+    df_out["dte"] = timeutil.dte(df_out["expiry"])
     return df_out
 
 

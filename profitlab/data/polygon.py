@@ -4,10 +4,9 @@ Works with:
   1. polygon.io direct       → default base URL https://api.polygon.io
   2. api.market gateway      → set POLYGON_BASE_URL to the marketplace URL
 
-Auth is sent both as `apiKey` query param and `Authorization: Bearer <key>`
-header. polygon.io accepts either; api.market's gateway keeps whichever
-form its listing requires — one of the two always works and the other
-is ignored.
+Auth goes in the `Authorization: Bearer <key>` header only (E10; POLYGON_KEY_IN_QUERY=1 also adds `apiKey`)
+(polygon.io and Massive accept the header; api.market's gateway may need
+the query form — enable it there with the env flag).
 
 Env vars:
     POLYGON_API_KEY       your key (required)
@@ -41,8 +40,8 @@ def _api_key() -> str:
     key = os.environ.get("POLYGON_API_KEY", "").strip()
     if not key:
         raise RuntimeError(
-            "POLYGON_API_KEY is not set. Set it before launching Streamlit — "
-            "e.g. `setx POLYGON_API_KEY <your key>` on Windows, then reopen the shell."
+            "POLYGON_API_KEY no está configurada en el motor (Render → Environment "
+            "o .env en local): sin ella no hay cadena de opciones de Massive."
         )
     return key
 
@@ -59,7 +58,7 @@ def _session() -> requests.Session:
 
 def _get(path: str, params: Optional[dict] = None, _retries: int = 2) -> dict:
     """GET wrapper: prepends base URL if `path` is relative; always
-    sends the API key as `apiKey` param too (some proxies strip
+    sends the API key in the Authorization header (and as `apiKey` only with POLYGON_KEY_IN_QUERY=1, for proxies that strip
     Authorization).
 
     Retries on HTTP 429 with exponential backoff (respecting Retry-After
@@ -71,11 +70,19 @@ def _get(path: str, params: Optional[dict] = None, _retries: int = 2) -> dict:
     else:
         url = f"{_base_url()}{path if path.startswith('/') else '/' + path}"
     params = dict(params or {})
-    params.setdefault("apiKey", _api_key())
+    # E10: la clave va SOLO en la cabecera Authorization (Massive la admite);
+    # en la query acababa en logs y mensajes de error. POLYGON_KEY_IN_QUERY=1
+    # restaura el comportamiento anterior si algún proxy quitara la cabecera.
+    if os.environ.get("POLYGON_KEY_IN_QUERY", "").strip() == "1":
+        params.setdefault("apiKey", _api_key())
 
     delay = 2.0
     for attempt in range(_retries + 1):
-        r = _session().get(url, params=params, timeout=15)
+        try:
+            r = _session().get(url, params=params, timeout=15)
+        except requests.RequestException as e:
+            # El texto de requests incluye la URL con `apiKey=` → no propagarlo.
+            raise RuntimeError(f"Polygon: error de red @ {path} ({type(e).__name__})") from None
         if r.ok:
             return r.json()
         if r.status_code == 429 and attempt < _retries:
@@ -435,6 +442,10 @@ def option_chain(
                 "ask": float(last_q.get("ask") or np.nan),
                 "last": float(day.get("close") or np.nan),
                 "volume": float(day.get("volume") or 0.0),
+                # VWAP del día del contrato: precio medio REAL negociado (Net Drift).
+                "vwap": float(day.get("vwap") or np.nan),
+                # Acciones por contrato (100 salvo contratos ajustados por splits).
+                "mult": float(det.get("shares_per_contract") or 100.0),
             })
             exp_seen.add(exp)
         if len(rows) >= max_contracts:

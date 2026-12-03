@@ -7,10 +7,11 @@ Why auth is done *locally* here: SiteGround's anti-bot protection answers
 server-to-server calls from Render with a 202 JavaScript challenge (not JSON),
 so this backend cannot reliably call the Aula API. Instead it validates the
 Aula JWT locally with the shared secret (HS256) — no HTTP to SiteGround — which
-proves the caller is a signed-in Aula user. The coupon/payment paywall is
-enforced by the frontend (the browser passes the anti-bot). When the Aula API
-*is* reachable (e.g. the path is later exempted from bot mitigation), its
-has_access answer is honored too.
+proves the caller is a signed-in Aula user. The coupon/payment paywall travels
+signed inside a short-lived SERVICE token that the Aula mints only for users
+holding the product (GET /access/token?product=quant, called by the browser,
+which passes the anti-bot). Plain session tokens are refused unless the Aula
+API answers has_access, or AULA_ALLOW_SESSION_TOKENS=1 (transition only).
 
 Env:
     JWT_SECRET       the Aula's jwt_secret (from its config.php) — enables the
@@ -18,6 +19,9 @@ Env:
     AULA_API_BASE    default https://profitlab-academy.com/aulavirtual/api
     AULA_CACHE_TTL   seconds to cache a remote decision per token (default 60)
     AULA_TIMEOUT     HTTP timeout to the Aula API (default 6s)
+    AULA_ALLOW_SESSION_TOKENS  1 = accept plain session JWTs when the Aula is
+                     unreachable (old clients). Opens the API to any signed-in
+                     user — transition only. Default off.
 """
 
 from __future__ import annotations
@@ -33,6 +37,8 @@ import requests
 from fastapi import Header, HTTPException
 
 JWT_SECRET = os.environ.get("JWT_SECRET", "")
+# Producto del Aula que este servicio sirve (scope exigido en el token de servicio).
+PRODUCT = "quant"
 AULA_API_BASE = os.environ.get(
     "AULA_API_BASE", "https://profitlab-academy.com/aulavirtual/api"
 ).rstrip("/")
@@ -133,13 +139,23 @@ def _demo_mode() -> bool:
     return os.environ.get("PROFITLAB_DEMO", "").strip().lower() in ("1", "true", "yes", "on")
 
 
+def _legacy_sessions_allowed() -> bool:
+    # Transición: aceptar el JWT de SESIÓN del Aula (sin scope) cuando el Aula no
+    # responde. Abre el API a cualquier usuario con sesión → solo temporalmente,
+    # mientras haya clientes (apps nativas) que aún no piden token de servicio.
+    return os.environ.get("AULA_ALLOW_SESSION_TOKENS", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def require_access(authorization: str = Header(None)):
     """Gate for data endpoints.
 
-    Identity: a valid Aula JWT (checked locally with JWT_SECRET) OR, if the
-    Aula API happens to be reachable, its confirmation. Access: when the Aula
-    API answers (not blocked) its has_access decides; when it's blocked, a
-    valid signed-in user is allowed and the frontend paywall governs coupons."""
+    Normal path: a SERVICE token minted by the Aula at GET /access/token?product=quant
+    (claims typ=svc, scope=[PRODUCT], exp ≤ 15 min). The Aula only issues it when
+    the user holds the product, so the paywall is enforced here, server-side,
+    without any server-to-server call to SiteGround (which answers a captcha).
+
+    Legacy path (plain session JWT, no scope): honored only if the Aula API answers
+    (has_access) or, if it's blocked, when AULA_ALLOW_SESSION_TOKENS=1."""
     # Local/offline demo: skip the Aula gate entirely so the dashboard can be
     # reviewed without a login. Enable with PROFITLAB_DEMO=1 (never in prod).
     if _demo_mode():
@@ -150,6 +166,16 @@ def require_access(authorization: str = Header(None)):
         raise HTTPException(status_code=401, detail="No autenticado")
 
     payload = verify_jwt(tok)             # local, reliable (needs JWT_SECRET)
+
+    if payload and payload.get("typ") == "svc":
+        scope = payload.get("scope") or []
+        if isinstance(scope, str):
+            scope = [scope]
+        if PRODUCT not in scope:
+            raise HTTPException(status_code=403,
+                                detail="Acceso no activo. Canjea un cupón o adquiere el acceso.")
+        return {"id": payload.get("sub"), "role": payload.get("role")}
+
     dec = resolve_access(tok)             # remote, best-effort (often blocked)
     remote_ok = dec.get("authenticated") and not dec.get("error")
 
@@ -159,8 +185,7 @@ def require_access(authorization: str = Header(None)):
             raise HTTPException(
                 status_code=503,
                 detail="Configura JWT_SECRET en el backend (= jwt_secret del Aula) "
-                       "para validar la sesión; el Aula no es accesible desde el servidor. "
-                       + (dec.get("detail") or ""))
+                       "para validar la sesión; el Aula no es accesible desde el servidor.")
         raise HTTPException(status_code=401, detail="Sesión inválida o expirada")
 
     # If the Aula API gave a definitive answer, honor the coupon/payment gate.
@@ -170,5 +195,9 @@ def require_access(authorization: str = Header(None)):
                                 detail="Acceso no activo. Canjea un cupón o adquiere el acceso.")
         return dec["user"]
 
-    # Remote blocked but the JWT is valid → allow (frontend enforces the paywall).
-    return {"id": (payload or {}).get("sub"), "role": None}
+    if _legacy_sessions_allowed():
+        return {"id": (payload or {}).get("sub"), "role": None}
+
+    # Valid session but no proof of the entitlement → deny (fail closed).
+    raise HTTPException(status_code=403,
+                        detail="Se requiere un token de acceso al producto. Actualiza la app.")

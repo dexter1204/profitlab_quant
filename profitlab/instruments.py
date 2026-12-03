@@ -14,7 +14,7 @@ volumen y barras siempre del ETF; todo lo que sea sustituto, etiquetado.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Optional
 
 # Índice → ETF con volumen real (para barras y Volume Profile).
@@ -34,6 +34,10 @@ class Instrument:
     bars: Optional[str]         # None = sin barras con volumen (p. ej. VIX)
     proxy: bool
     note: str = ""
+    # Referencia del precio que ve el trader (índice, futuro o CFD) para mostrar
+    # el EQUIVALENTE ESTIMADO de un nivel del proxy (decisión D3). None = sin referencia.
+    ref: Optional[str] = None
+    ref_label: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -68,7 +72,27 @@ FUTURES = {
 }
 
 
+# Símbolo pedido → (referencia de precio en Yahoo, etiqueta). El oro y el
+# petróleo al contado no tienen una cotización pública fiable: se usa el futuro
+# del mes (GC, CL) y la etiqueta lo dice.
+REF = {
+    "SPX500": ("^GSPC", "S&P 500"), "US500": ("^GSPC", "S&P 500"),
+    "NAS100": ("^NDX", "Nasdaq 100"), "US100": ("^NDX", "Nasdaq 100"),
+    "US30": ("^DJI", "Dow Jones"),
+    "XAUUSD": ("GC=F", "futuro del oro GC"),
+    "WTI": ("CL=F", "futuro WTI CL"), "USOIL": ("CL=F", "futuro WTI CL"),
+    "SPX": ("^GSPC", "S&P 500"), "NDX": ("^NDX", "Nasdaq 100"), "RUT": ("^RUT", "Russell 2000"),
+}
+REF.update({f: (f"{f}=F", f"futuro {f}") for f in FUTURES})
+
+
 def resolve(symbol: str) -> Instrument:
+    inst = _resolve(symbol)
+    ref = REF.get(inst.symbol)
+    return replace(inst, ref=ref[0], ref_label=ref[1]) if ref else inst
+
+
+def _resolve(symbol: str) -> Instrument:
     s = (symbol or "").upper().strip()
     if not s:
         raise ValueError("Símbolo vacío")
