@@ -31,7 +31,39 @@ def redact(text: str) -> str:
     return out
 
 
+# Marca blanca: ningún texto que llega a la app nombra a los proveedores de
+# datos, sus URLs/rutas internas ni el retraso del plan.
+_VENDOR = re.compile(r"(?i)\b(?:yahoo!?(?:\s+finance|\s+direct)?|yfinance|massive|polygon(?:\.io)?|gexbot)\b(?:\s*\((?:yfinance|yahoo|vendor|direct)\))?")
+_URL = re.compile(r"https?://\S+")
+_PATH = re.compile(r"\s*@\s*/\S+")
+_DELAY = re.compile(r"(?i)\s*[(·,]?\s*(?:con\s+)?~?\d+\s*min(?:utos)?\s+de\s+retraso\)?|\s*[(·,]?\s*retraso\s+~?\d+\s*min(?:utos)?\)?")
+
+# Claves de `meta` que identifican al proveedor o su retraso: no salen del API.
+PRIVATE_META = ("vendor", "bars_source", "bars_errors", "data_delay_min")
+
+
+def white_label(text: str) -> str:
+    out = _URL.sub("", _PATH.sub("", text))
+    out = _DELAY.sub("", out)
+    out = _VENDOR.sub("la fuente de datos", out)
+    return re.sub(r"\s{2,}", " ", out).strip()
+
+
+def public_meta(meta: dict) -> dict:
+    """Copia de `meta` apta para el cliente (marca blanca)."""
+    out = {}
+    for k, v in meta.items():
+        if k in PRIVATE_META:
+            continue
+        if isinstance(v, str):
+            v = white_label(v)
+        elif isinstance(v, list):
+            v = [white_label(x) if isinstance(x, str) else x for x in v]
+        out[k] = v
+    return out
+
+
 def safe_err(e: BaseException | str, limit: int | None = None) -> str:
-    """Mensaje de error apto para el cliente: sin credenciales y acotado."""
-    s = redact(str(e))
+    """Mensaje de error apto para el cliente: sin credenciales, sin proveedor y acotado."""
+    s = white_label(redact(str(e)))
     return s[:limit] if limit else s

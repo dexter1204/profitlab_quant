@@ -276,7 +276,8 @@ def test_api_net_drift_sin_volumen_es_200_con_motivo(monkeypatch):
 def test_motivo_sin_volumen_segun_hora():
     assert "Premercado" in main._no_volume_reason(pd.Timestamp("2026-11-24 08:10"))
     assert "fin de semana" in main._no_volume_reason(pd.Timestamp("2026-11-22 12:00"))
-    assert "retraso" in main._no_volume_reason(pd.Timestamp("2026-11-24 09:40"))
+    r = main._no_volume_reason(pd.Timestamp("2026-11-24 09:40"))
+    assert "Primeros minutos" in r and "retraso" not in r   # marca blanca: sin el retraso del plan
 
 
 def test_api_net_drift_ok_y_ambito_declarado(monkeypatch):

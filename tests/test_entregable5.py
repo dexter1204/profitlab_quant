@@ -82,7 +82,7 @@ def test_endpoint_quotes_422_con_simbolos_invalidos():
 def test_endpoint_quotes(monkeypatch):
     monkeypatch.setattr(quotes, "_download_daily", lambda y: {"SPY": _closes(680.0, 681.7)})
     r = main.quotes(symbols="SPY")
-    assert r["quotes"][0]["last"] == 681.7 and r["meta"]["vendor"] == "yahoo"
+    assert r["quotes"][0]["last"] == 681.7 and "vendor" not in r["meta"]
 
 
 def test_velas_de_niveles_llevan_volumen(monkeypatch):
@@ -94,3 +94,18 @@ def test_velas_de_niveles_llevan_volumen(monkeypatch):
     assert r["candles"], "hay velas"
     assert all("volume" in c for c in r["candles"])
     assert sum(c["volume"] or 0 for c in r["candles"]) > 0
+
+
+def test_marca_blanca_sin_proveedor_ni_retraso():
+    from api.safety import public_meta, safe_err, white_label
+    for t in ("Barras de QQQ desde Yahoo (yfinance): el plan de Massive no entrega las velas.",
+              "Polygon 429 (rate limit) @ /v3/snapshot/options/SPY?apiKey=abc",
+              "No intraday bars for 'QQQ' (Yahoo direct): x",
+              "GET https://query1.finance.yahoo.com/v8/finance/chart/ES=F failed",
+              "Datos del proveedor con 15 min de retraso."):
+        out = white_label(t).lower()
+        assert not any(v in out for v in ("yahoo", "yfinance", "massive", "polygon", "/v3/", "http", "retraso"))
+    assert "massive" not in safe_err(RuntimeError("Massive 500")).lower()
+    m = public_meta({"vendor": "polygon", "bars_source": "yfinance", "bars_errors": ["x"],
+                     "data_delay_min": 15, "warnings": ["Velas desde Yahoo"], "spot": 1.0})
+    assert set(m) == {"warnings", "spot"} and "yahoo" not in m["warnings"][0].lower()

@@ -47,7 +47,7 @@ from profitlab import timeutil  # noqa: E402  — hora NY, cierre 16:00, T intra
 from profitlab import quotes as quotesmod  # noqa: E402  — watchlist del Terminal
 
 from .aula import require_access  # noqa: E402  — access via the Aula Virtual
-from .safety import safe_err  # noqa: E402  — errores sin credenciales
+from .safety import public_meta, safe_err, white_label  # noqa: E402  — errores sin credenciales ni proveedor
 from . import hardening  # noqa: E402  — E10: límite de peticiones, ticker válido, cabeceras
 
 # Versión de la metodología de cálculo. Se devuelve en `meta` de cada respuesta
@@ -148,6 +148,7 @@ def _meta() -> dict:
 
 def _meta_warn(msg: str) -> None:
     m = _META.get()
+    msg = white_label(msg)
     if m is not None and msg not in m.setdefault("warnings", []):
         m["warnings"].append(msg)
 
@@ -183,7 +184,7 @@ def _cached(key: str, producer):
             meta["cache_age_s"] = 0.0
             # El estado de datos se resume en una sola palabra para la UI.
             meta["status"] = ("degraded" if meta.get("warnings") else "ok")
-            value["meta"] = meta
+            value["meta"] = public_meta(meta)   # marca blanca: sin proveedor ni retraso
     finally:
         _META.reset(token)
     _CACHE[key] = (now, value)
@@ -373,15 +374,14 @@ def _clean(x):
 # ── endpoints ────────────────────────────────────────────────────────────────
 @app.get("/")
 def root():
-    return {"service": "profitlab-quant", "status": "ok",
-            "vendor": pdata.vendor_name()}
+    return {"service": "profitlab-quant", "status": "ok"}
 
 
 @app.get("/api/health")
 def health(probe: str = Query(None, description="obsoleto: usar /api/health/probe/{ticker}")):
     """Liveness pública y mínima. El sondeo del proveedor (que gasta cuota y
     llama a Yahoo) ya NO es público (E10): /api/health/probe/{ticker} con acceso."""
-    out = {"ok": True, "vendor": pdata.vendor_name(), "calc_version": CALC_VERSION, "ts": time.time()}
+    out = {"ok": True, "calc_version": CALC_VERSION, "ts": time.time()}
     if probe:
         out["probe"] = "Movido a /api/health/probe/{ticker} (requiere acceso)."
     return out
@@ -393,7 +393,6 @@ def health_probe(ticker: str):
     probe = ticker
     out = {
         "ok": True,
-        "vendor": pdata.vendor_name(),
         "greeks_source": "vendor" if _use_vendor_greeks() else "black_scholes",
         "ts": time.time(),
     }
@@ -406,10 +405,10 @@ def health_probe(ticker: str):
             try:
                 bars = _session_bars(t)
                 bm = _META.get()
-                out["bars"] = {"symbol": bm.get("bars_symbol"), "source": bm.get("bars_source"),
+                out["bars"] = {"symbol": bm.get("bars_symbol"),
                                "n": 0 if bars is None else int(len(bars)),
                                "session": bm.get("bars_session"), "last": bm.get("bars_last_ts"),
-                               "errors": bm.get("bars_errors", [])}
+                               "errors": [white_label(str(x)) for x in bm.get("bars_errors", [])]}
             except Exception as e:  # noqa: BLE001
                 out["bars"] = {"error": safe_err(e, 200)}
             try:
@@ -469,7 +468,6 @@ def _gamma_payload(ticker: str, window: int) -> dict:
 
     return {
         "ticker": ticker,
-        "vendor": pdata.vendor_name(),
         "greeks_source": "vendor" if ctx.use_vendor_greeks else "black_scholes",
         "health": health,
         "spot": _clean(spot),
@@ -562,16 +560,14 @@ def chart(ticker: str,
 
     def _compute():
         payload = _gamma_payload(ticker, window)
-        bars, source = [], None
+        bars = []
         # Velas del MISMO subyacente que los niveles, desde la caché compartida
         # (mejor fuente disponible: Massive si da las de hoy, si no Yahoo).
         und = _meta().get("options_underlying") or ticker
         df = _intraday_bars_fallback(und, interval=interval, period=period)
         if df is not None and len(df):
             bars = _bars_from(_clean_bars(df))
-            source = _meta().get("bars_source")
         payload["bars"] = bars
-        payload["bars_source"] = source
         payload["interval"] = interval
         payload["period"] = period
         return payload
@@ -820,7 +816,7 @@ def quotes(symbols: str = Query(..., max_length=600)):
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=safe_err(e))
     return {"quotes": rows, "meta": {"generated_at": pd.Timestamp.now(tz="UTC").isoformat(),
-                                     "vendor": "yahoo", "data_delay_min": 15, "ttl_s": quotesmod.TTL}}
+                                     "ttl_s": quotesmod.TTL}}
 
 
 def _atm_iv(chain, spot) -> float | None:
@@ -1080,8 +1076,8 @@ def _intraday_bars_fallback(ticker: str, interval: str = "1m", period: str = "1d
             m["bars_source"] = src if src != "vendor" else pdata.vendor_name()
             m["bars_cache_age_s"] = round(time.time() - ts0, 1)
     if df is not None and src in ("yfinance", "yahoo"):
-        _meta_warn(f"Barras de {ticker} desde Yahoo ({src}): el plan de Massive no entrega "
-                   "las velas de hoy para este instrumento.")
+        _meta_warn(f"Velas de {ticker} desde la fuente secundaria: la principal no entrega "
+                   "las de hoy para este instrumento.")
     return None if df is None else df.copy()
 
 
@@ -1249,8 +1245,7 @@ def _no_volume_reason(now: pd.Timestamp | None = None) -> str:
     if mins < RTH_START:
         return "Premercado: aún no hay prima de opciones negociada hoy. La sesión regular abre a las 09:30 (NY)."
     if mins < RTH_START + delay + 2:
-        return (f"Primeros minutos de la sesión: el proveedor publica con {delay} min de retraso; "
-                "la prima aparecerá en breve.")
+        return "Primeros minutos de la sesión: la prima aparecerá en breve."
     return "La cadena no trae volumen negociado hoy (plan sin volumen de opciones o feriado)."
 
 
@@ -1317,7 +1312,7 @@ def net_drift(ticker: str, exp: int = Query(8, ge=1, le=12),
             base["observed"] = {"ts": list(obs["t"]), "call": [_clean(v) for v in obs["calls"]],
                                 "put": [_clean(-v) for v in obs["puts"]]}
             _meta()["observed_note"] = ("Muestras reales del total acumulado tomadas por el servidor "
-                                        "(hora del dato = hora de consulta − retraso del proveedor). "
+                                        "con la hora real del dato. "
                                         "Se reinician si el servidor se reinicia.")
         if bars is None or not len(close):
             msg = "Sin velas intradía del subyacente: se muestran solo los totales reales."

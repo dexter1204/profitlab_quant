@@ -37,7 +37,7 @@ def yahoo_symbol(symbol: str) -> tuple[str, str]:
 
 
 def quote_from_closes(symbol: str, ysym: str, label: str, closes: Optional[pd.Series]) -> dict:
-    base = {"symbol": symbol, "source_symbol": ysym, "label": label, "source": "Yahoo (retraso ~15 min)"}
+    base = {"symbol": symbol, "source_symbol": ysym, "label": label}
     s = closes.dropna() if closes is not None else None
     if s is None or len(s) < 2:
         return {**base, "error": "sin datos suficientes"}
