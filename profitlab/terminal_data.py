@@ -8,7 +8,8 @@ Cuatro piezas, sin red en las funciones puras (se prueban con un proveedor falso
     de acción/ETF de EE. UU. que no esté en el catálogo si la fuente lo sirve.
   · PROVEEDOR enchufable (MarketDataProvider). `DefaultProvider` reutiliza los
     cargadores que ya usa api/main.py (librería → endpoint directo → proveedor
-    configurado). TERMINAL_PROVIDER elige cuál (hoy solo 'default').
+    configurado). TERMINAL_PROVIDER elige cuál: 'default' o 'oanda' (OANDA para CFD/forex
+    en tiempo real + la fuente por defecto para el resto; ver terminal_oanda.py).
   · TEMPORALIDADES: intervalo base y profundidad por TimeframeKey, con
     agregación EN EL SERVIDOR para 2m, 3m, 10m, 2h, 4h, 1W y 1M.
   · CACHÉ por serie base con descarga única (single-flight): 4 gráficos pidiendo
@@ -533,6 +534,8 @@ def register_provider(name: str, factory: Callable[[], MarketDataProvider]) -> N
 
 def get_provider() -> MarketDataProvider:
     name = os.environ.get("TERMINAL_PROVIDER", "default").strip().lower() or "default"
+    if name == "oanda" and "oanda" not in _PROVIDERS:
+        from profitlab import terminal_oanda  # noqa: F401 — se registra al importarse
     with _provider_lock:
         if name not in _provider_inst:
             factory = _PROVIDERS.get(name)
