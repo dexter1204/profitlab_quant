@@ -77,13 +77,17 @@ def client_key(request: Request) -> str:
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
-    def __init__(self, app, limiter: RateLimiter):
+    """`skip_prefixes`: rutas con su propio límite (p. ej. /api/terminal/, por usuario)."""
+
+    def __init__(self, app, limiter: RateLimiter, skip_prefixes: tuple = ()):
         super().__init__(app)
         self.limiter = limiter
+        self.skip_prefixes = tuple(skip_prefixes)
 
     async def dispatch(self, request: Request, call_next):
         p = request.url.path
-        if request.method != "OPTIONS" and p.startswith("/api/") and p != "/api/health":
+        if (request.method != "OPTIONS" and p.startswith("/api/") and p != "/api/health"
+                and not (self.skip_prefixes and p.startswith(self.skip_prefixes))):
             wait = self.limiter.take(client_key(request))
             if wait > 0:
                 return JSONResponse({"detail": "Demasiadas peticiones. Espera unos segundos."},

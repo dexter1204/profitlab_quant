@@ -34,7 +34,10 @@ _HEADERS = {
 }
 
 
-def intraday_bars(ticker: str, interval: str = "1m", period: str = "1d") -> pd.DataFrame:
+def intraday_bars(ticker: str, interval: str = "1m", period: str = "1d",
+                  keep_tz: bool = False) -> pd.DataFrame:
+    """keep_tz=True: `ts` con la zona de la bolsa (exchangeTimezoneName), con
+    el horario de verano correcto en todo el historial."""
     sym = _sym(ticker)
     params = {
         "interval": interval,
@@ -74,9 +77,15 @@ def intraday_bars(ticker: str, interval: str = "1m", period: str = "1d") -> pd.D
 
         # Yahoo timestamps are epoch-UTC; shift by the exchange offset so the
         # bars read in market wall-clock time (naive), like the yfinance path.
-        gmtoffset = int((res.get("meta") or {}).get("gmtoffset") or 0)
+        meta = res.get("meta") or {}
+        gmtoffset = int(meta.get("gmtoffset") or 0)
+        tzname = meta.get("exchangeTimezoneName")
+        if keep_tz and tzname:
+            stamps = pd.to_datetime([int(t) for t in ts], unit="s", utc=True).tz_convert(tzname)
+        else:
+            stamps = pd.to_datetime([int(t) + gmtoffset for t in ts], unit="s")
         df = pd.DataFrame({
-            "ts": pd.to_datetime([int(t) + gmtoffset for t in ts], unit="s"),
+            "ts": stamps,
             "open": quote.get("open"),
             "high": quote.get("high"),
             "low": quote.get("low"),

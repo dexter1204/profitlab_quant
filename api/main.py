@@ -97,7 +97,9 @@ app = FastAPI(title="ProfitLab Quant API", version="1.0",
               openapi_url="/openapi.json" if hardening.docs_enabled() else None)
 # Se añaden ANTES que CORS: así CORS queda por fuera y también un 429 lleva sus cabeceras.
 app.add_middleware(hardening.SecurityHeadersMiddleware)
-app.add_middleware(hardening.RateLimitMiddleware, limiter=hardening.limiter_from_env())
+# El Trading Terminal (/api/terminal/) lleva su propio límite por usuario (api/terminal.py).
+app.add_middleware(hardening.RateLimitMiddleware, limiter=hardening.limiter_from_env(),
+                   skip_prefixes=("/api/terminal/",))
 
 # CORS: allow any origin by default. This is safe here because every data
 # endpoint is protected by the Aula Bearer token (no cookies, so no CSRF
@@ -122,6 +124,11 @@ app.add_middleware(
 # Every market-data endpoint requires a valid Aula session with active quant
 # access (granted by a coupon or a payment — enforced by the Aula API).
 GATED = [Depends(require_access), Depends(hardening.valid_ticker)]
+
+# Trading Terminal (gratuito para usuarios registrados): velas, búsqueda,
+# cotizaciones y catálogo. Auth con scope 'terminal' o 'quant'.
+from .terminal import router as terminal_router  # noqa: E402
+app.include_router(terminal_router)
 
 
 # ── tiny in-memory TTL cache (keeps Polygon calls light) ─────────────────────

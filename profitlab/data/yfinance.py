@@ -90,13 +90,18 @@ def spot(ticker: str) -> float:
     return float(px.iloc[-1])
 
 
-def intraday_bars(ticker: str, interval: str = "1m", period: str = "1d") -> pd.DataFrame:
+def intraday_bars(ticker: str, interval: str = "1m", period: str = "1d",
+                  keep_tz: bool = False) -> pd.DataFrame:
+    """Velas [ts, open, high, low, close, volume]. `ts` es la hora local de la
+    bolsa SIN zona; con keep_tz=True conserva la zona de la bolsa (el Terminal
+    la necesita para pasar forex/cripto/europeos a un reloj común)."""
     yf = _yf()
     df = yf.Ticker(_sym(ticker)).history(period=period, interval=interval, auto_adjust=True)
     if df.empty:
         raise RuntimeError(f"No intraday bars for {ticker!r}")
+    idx = pd.to_datetime(df.index)
     out = pd.DataFrame({
-        "ts": pd.to_datetime(df.index).tz_localize(None) if df.index.tz else pd.to_datetime(df.index),
+        "ts": idx if keep_tz else (idx.tz_localize(None) if idx.tz else idx),
         "open": df["Open"].astype(float).values,
         "high": df["High"].astype(float).values,
         "low": df["Low"].astype(float).values,

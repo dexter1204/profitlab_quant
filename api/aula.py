@@ -39,6 +39,9 @@ from fastapi import Header, HTTPException
 JWT_SECRET = os.environ.get("JWT_SECRET", "")
 # Producto del Aula que este servicio sirve (scope exigido en el token de servicio).
 PRODUCT = "quant"
+# Trading Terminal (gratuito para usuarios registrados): token con scope
+# 'terminal' (lo emite el Aula a cualquier usuario con sesión) o 'quant'.
+TERMINAL_SCOPES = ("terminal", PRODUCT)
 AULA_API_BASE = os.environ.get(
     "AULA_API_BASE", "https://profitlab-academy.com/aulavirtual/api"
 ).rstrip("/")
@@ -147,6 +150,17 @@ def _legacy_sessions_allowed() -> bool:
 
 
 def require_access(authorization: str = Header(None)):
+    """Gate for data endpoints (scope 'quant'). Ver `check_access`."""
+    return check_access(authorization, (PRODUCT,))
+
+
+def require_terminal(authorization: str = Header(None)):
+    """Gate del Trading Terminal: token de servicio con scope 'terminal' o 'quant'.
+    La vía heredada (JWT de sesión) se comporta exactamente igual que en Quant."""
+    return check_access(authorization, TERMINAL_SCOPES)
+
+
+def check_access(authorization: str | None, scopes: tuple[str, ...]):
     """Gate for data endpoints.
 
     Normal path: a SERVICE token minted by the Aula at GET /access/token?product=quant
@@ -171,7 +185,7 @@ def require_access(authorization: str = Header(None)):
         scope = payload.get("scope") or []
         if isinstance(scope, str):
             scope = [scope]
-        if PRODUCT not in scope:
+        if not any(sc in scope for sc in scopes):
             raise HTTPException(status_code=403,
                                 detail="Acceso no activo. Canjea un cupón o adquiere el acceso.")
         return {"id": payload.get("sub"), "role": payload.get("role")}
