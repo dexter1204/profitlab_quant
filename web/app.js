@@ -101,9 +101,10 @@
   }
   async function fetchJSON(path) {
     if (!API) throw new Error("API no configurada. Edita config.js con la URL de tu backend (Render).");
-    const res = await fetch(`${API}${path}`, { headers: window.PLAuth.authHeaders() });
-    if (res.status === 401) { window.PLAuth.clearToken(); window.PLAuth.goLogin(); throw new Error("Sesión expirada"); }
-    if (res.status === 403) { location.reload(); throw new Error("Acceso no activo"); }
+    // Token de SERVICIO (scope quant), no el JWT de sesión. apiFetch ya renueva
+    // una vez ante 401/403 y, si sigue, muestra el paywall / "sin acceso".
+    const res = await window.PLAuth.apiFetch(`${API}${path}`);
+    if (res.status === 401 || res.status === 403) throw new Error("Acceso no activo");
     if (!res.ok) {
       let detail = `HTTP ${res.status}`;
       try { const j = await res.json(); if (j.detail) detail = j.detail; } catch (_) {}

@@ -95,6 +95,12 @@ app = FastAPI(title="ProfitLab Quant API", version="1.0",
               docs_url="/docs" if hardening.docs_enabled() else None,
               redoc_url="/redoc" if hardening.docs_enabled() else None,
               openapi_url="/openapi.json" if hardening.docs_enabled() else None)
+# Compresión de las respuestas JSON (≥ 1 KB). Respeta las que ya vienen
+# comprimidas (las velas del terminal se comprimen una vez y se reutilizan) y
+# no toca el stream (text/event-stream). Va la PRIMERA (la más interna): los
+# BaseHTTPMiddleware de abajo trocean el cuerpo y GZip ya no vería su tamaño.
+from fastapi.middleware.gzip import GZipMiddleware  # noqa: E402
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
 # Se añaden ANTES que CORS: así CORS queda por fuera y también un 429 lleva sus cabeceras.
 app.add_middleware(hardening.SecurityHeadersMiddleware)
 # El Trading Terminal (/api/terminal/) lleva su propio límite por usuario (api/terminal.py).
@@ -117,6 +123,10 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
+    # El navegador recuerda el preflight 24 h (antes uno por URL y sondeo) y la
+    # app puede leer ETag/X-Asof (sondeo incremental y frescura en el 304).
+    max_age=86400,
+    expose_headers=["ETag", "X-Asof"],
     **_cors,
 )
 
@@ -128,7 +138,18 @@ GATED = [Depends(require_access), Depends(hardening.valid_ticker)]
 # Trading Terminal (gratuito para usuarios registrados): velas, búsqueda,
 # cotizaciones y catálogo. Auth con scope 'terminal' o 'quant'.
 from .terminal import router as terminal_router  # noqa: E402
+from .terminal import service_router as terminal_service_router  # noqa: E402
 app.include_router(terminal_router)
+# Instantánea para el cron de alertas del Aula (scope 'terminal_alerts', solo servicio).
+app.include_router(terminal_service_router)
+# Market Data Light (/terminal/mercado): bonos oficiales, oro, petróleo, índices,
+# BTC y correlaciones. Mismo auth que el terminal (scope 'terminal' o 'quant').
+from .market_light import router as market_light_router  # noqa: E402
+app.include_router(market_light_router)
+# Backtesting del Trading Terminal (motor propio, estrategias declarativas).
+# Mismo auth que el terminal; límites propios por usuario (api/backtest.py).
+from .backtest import router as backtest_router  # noqa: E402
+app.include_router(backtest_router)
 
 
 # ── tiny in-memory TTL cache (keeps Polygon calls light) ─────────────────────

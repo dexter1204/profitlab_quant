@@ -30,6 +30,9 @@ services:
         value: sqlite:////var/data/options_snapshots.db
       - key: PROFITLAB_SNAPSHOT_TICKERS
         value: QQQ,SPY,NAS100,US500,IWM,GLD,DIA
+      - key: PROFITLAB_ENV
+        value: production  # además de RENDER (lo pone Render): bloquea PROFITLAB_DEMO
+      # AULA_ALLOW_SESSION_TOKENS está retirado (ya no tiene efecto): no lo definas.
       - key: AULA_API_BASE
         value: https://profitlab-academy.com/aulavirtual/api
       - key: JWT_SECRET

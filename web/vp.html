@@ -51,6 +51,7 @@
 </div>
 
 <script src="config.js"></script>
+<script src="auth.js"></script>
 <script src="lightweight-charts.js"></script>
 <script>
 (function () {
@@ -132,8 +133,9 @@
     const bins = el("bins").value;
     el("err").textContent = "";
     try {
-      const headers = (window.PLAuth && window.PLAuth.headers) ? window.PLAuth.headers() : {};
-      const res = await fetch(`${API}/api/volume_profile/${t}?bins=${bins}`, { headers });
+      // Token de servicio (scope quant) en memoria; nunca el JWT de sesión.
+      const url = `${API}/api/volume_profile/${t}?bins=${bins}`;
+      const res = (window.PLAuth && window.PLAuth.apiFetch) ? await window.PLAuth.apiFetch(url) : await fetch(url);
       const d = await res.json();
       if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
       VP = d;

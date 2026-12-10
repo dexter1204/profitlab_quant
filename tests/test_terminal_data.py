@@ -153,7 +153,8 @@ def test_catalogo_completo_y_coherente():
         assert isinstance(i.decimals, int) and 0 <= i.decimals <= 6
         assert i.name and not VENDOR_RE.search(i.name)
         pub = i.public()
-        assert set(pub) == {"symbol", "name", "cls", "decimals", "hasVolume", "session"}
+        assert set(pub) == {"symbol", "name", "cls", "decimals", "hasVolume", "session", "tz"}
+        assert pub["tz"] == i.tz
         assert i.provider_symbol not in json.dumps(pub) or i.provider_symbol == i.symbol
     # Escala real (no ETF proxy) para los CFD clásicos.
     assert td.CATALOG["XAUUSD"].provider_symbol == "GC=F"
@@ -317,12 +318,19 @@ def test_refresco_de_cola_y_dato_anterior_si_falla(fake):
     bumped = _rth_hourly(days=("2026-12-03", "2026-12-04"))
     bumped.loc[len(bumped) - 1, "close"] = 999.0
     fake.data[("AAPL", "60m")] = bumped
+    # Stale-while-revalidate: la petición se sirve al instante desde la caché y
+    # el refresco de la cola va en segundo plano.
+    stale = td.get_bars("AAPL", "1h", now=t0 + 61)
+    assert stale["bars"] == r1["bars"] and stale["asof"] == int(t0)
+    assert td.drain(5)
     r2 = td.get_bars("AAPL", "1h", now=t0 + 61)
     assert fake.calls[-1][2] == td.TIMEFRAMES["1h"].tail
     assert r2["bars"][-1]["close"] == 999.0 and len(r2["bars"]) == len(r1["bars"]) + 7
     assert r2["asof"] == int(t0 + 61)
     fake.fail = True
     r3 = td.get_bars("AAPL", "1h", now=t0 + 200)                 # falla la fuente → último dato
+    assert td.drain(5)
+    r3 = td.get_bars("AAPL", "1h", now=t0 + 200)
     assert r3["bars"] == r2["bars"] and r3["asof"] == int(t0 + 61)
 
 
@@ -362,7 +370,7 @@ def test_busqueda_sin_tildes_y_por_clase(fake):
 def test_busqueda_sugiere_ticker_libre_validado(fake):
     fake.data[("ABNB", "1d")] = _daily(n=5)
     assert td.search("abnb")[0] == {"symbol": "ABNB", "name": "ABNB", "cls": "acciones",
-                                    "decimals": 2, "hasVolume": True, "session": "rth"}
+                                    "decimals": 2, "hasVolume": True, "session": "rth", "tz": "America/New_York"}
     assert all(i["symbol"] != "QQQQ" for i in td.search("qqqq"))   # la fuente no lo tiene
 
 
@@ -379,7 +387,9 @@ def test_cotizacion_desde_intradia():
     raw = _intraday_two_days()
     q = td.quote_from_intraday(td.CATALOG["BTCUSD"], raw, 1234.9)
     assert q == {"symbol": "BTCUSD", "last": 105.0, "change": 5.0, "change_pct": pytest.approx(5.0),
-                 "high": 106.0, "low": 100.5, "volume": 30.0, "asof": 1234}
+                 "high": 106.0, "low": 100.5, "volume": 30.0, "asof": 1234,
+                 # Hora REAL de la vela de `last` (12:00 UTC), no la de la consulta.
+                 "bar_time": int(pd.Timestamp("2026-12-03 12:00", tz="UTC").timestamp()), "bar_s": 900}
     # El día es el de la bolsa de la fuente: en Nueva York solo la última vela es del día 3.
     ny = raw.assign(ts=raw["ts"].dt.tz_convert("America/New_York"))
     q_ny = td.quote_from_intraday(td.CATALOG["BTCUSD"], ny, 1.0)
@@ -402,6 +412,9 @@ def test_quotes_lote_y_cache(fake):
     assert rows[0]["last"] == 105.0 and rows[0]["change"] == 5.0
     fake.data[("GC=F", "15m")] = _intraday_two_days("America/New_York").assign(close=1.0)
     assert td.get_quotes(["XAUUSD"], now=100.0 + td.QUOTES_TTL - 1)[0]["last"] == 105.0   # caché
+    # Vencida: se sirve la última buena y se refresca en segundo plano.
+    assert td.get_quotes(["XAUUSD"], now=100.0 + td.QUOTES_TTL + 1)[0]["last"] == 105.0
+    assert td.drain(5)
     assert td.get_quotes(["XAUUSD"], now=100.0 + td.QUOTES_TTL + 1)[0]["last"] == 1.0
     with pytest.raises(ValueError):
         td.parse_symbols(",".join(f"S{i}" for i in range(41)))
@@ -430,7 +443,15 @@ def test_auth_sesion_heredada_igual_que_quant(auth_env, monkeypatch):
     with pytest.raises(HTTPException) as e:
         aula.require_terminal(authorization=session)
     assert e.value.status_code == 403
+    # El antiguo modo transición ya no abre nada (fail closed).
     monkeypatch.setenv("AULA_ALLOW_SESSION_TOKENS", "1")
+    with pytest.raises(HTTPException) as e:
+        aula.require_terminal(authorization=session)
+    assert e.value.status_code == 403
+    # Solo pasa si el Aula confirma el acceso (a Quant) por /quant/me.
+    monkeypatch.setattr(aula, "resolve_access",
+                        lambda tok: {"authenticated": True, "has_access": True,
+                                     "user": {"id": "u9"}, "error": None})
     assert aula.require_terminal(authorization=session)["id"] == "u9"
 
 

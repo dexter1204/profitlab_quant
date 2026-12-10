@@ -18,7 +18,7 @@
   const setToken = (t) => { try { localStorage.setItem(KEY, t); } catch (_) {} };
   const clearToken = () => { try { localStorage.removeItem(KEY); } catch (_) {} };
   const goLogin = () => { location.href = "login.html"; };
-  function logout() { clearToken(); goLogin(); }
+  function logout() { clearToken(); svc = null; goLogin(); }
 
   // ── SSO desde el Aula / super-app ────────────────────────────────────────
   // Cuando el Aula embebe este dashboard en un iframe, pasa el JWT del alumno
@@ -65,6 +65,95 @@
     let data = null; try { data = await res.json(); } catch (_) {}
     if (!res.ok) { const e = new Error((data && data.detail) || (data && data.error) || `HTTP ${res.status}`); e.status = res.status; throw e; }
     return data;
+  }
+
+  // ── Token de SERVICIO para el backend de datos (Render) ──────────────────
+  // El JWT de sesión (plq_token) es SOLO para la API del Aula: el backend Quant
+  // ya no lo acepta. Para él pedimos al Aula un token de servicio corto
+  // (GET /access/token?product=quant → { token, product, expires_in }, ≤15 min)
+  // que solo se emite si el acceso a Quant está vigente (403 si no o si venció).
+  // Vive únicamente en memoria (nunca en localStorage) y se renueva 60 s antes
+  // de caducar.
+  let svc = null;          // { token, renewAt }
+  let svcPending = null;   // petición en vuelo (compartida por llamadas paralelas)
+  let denied = false;      // ya se mostró "sin acceso": no repetir
+
+  function clearServiceToken() { svc = null; }
+
+  async function serviceToken(force) {
+    if (DEMO) return "demo";   // backend local con PROFITLAB_DEMO=1: no valida
+    if (!force && svc && Date.now() < svc.renewAt) return svc.token;
+    if (svcPending) return svcPending;
+    svcPending = (async () => {
+      try {
+        const d = await aula("GET", "/access/token?product=quant");
+        if (!d || !d.token) throw new Error("Respuesta inválida del Aula");
+        const ttl = Math.max(0, Number(d.expires_in) || 0);
+        // 60 s antes de caducar; si el acceso vence en < 2 min, a mitad de vida.
+        const lead = ttl > 120 ? 60 : ttl / 2;
+        svc = { token: d.token, renewAt: Date.now() + (ttl - lead) * 1000 };
+        return d.token;
+      } catch (e) {
+        svc = null;
+        throw e;
+      } finally {
+        svcPending = null;
+      }
+    })();
+    return svcPending;
+  }
+
+  function showFatal(text) {
+    document.body.innerHTML = '<div style="color:var(--red-soft);font-family:var(--font, system-ui);padding:40px"></div>';
+    document.body.firstChild.textContent = text;
+  }
+
+  // Sin acceso (o vencido) a mitad de sesión: mismo paywall que guard(). Si el
+  // Aula dice que el acceso SÍ está activo pero el backend lo rechaza, aviso.
+  async function denyAccess() {
+    if (denied) return;
+    denied = true;
+    clearServiceToken();
+    let st;
+    try { st = await aula("GET", "/quant/me"); }
+    catch (e) {
+      if (e.status === 401) { clearToken(); goLogin(); return; }
+      showFatal("No se pudo contactar el Aula Virtual. Intenta de nuevo en un momento.");
+      return;
+    }
+    if (!st || !st.has_access) { showPaywall(st || {}); return; }
+    showFatal("No se pudo verificar tu acceso con el servidor de datos. Recarga la página en un momento.");
+  }
+
+  async function apiToken(force) {
+    try { return await serviceToken(force); }
+    catch (e) {
+      if (e.status === 401) { clearToken(); goLogin(); }   // sesión del Aula caducada
+      else if (e.status === 403) denyAccess();             // sin acceso / vencido
+      throw e;
+    }
+  }
+
+  // fetch al backend de datos con el token de servicio como Bearer. Ante 401/403
+  // fuerza UNA renovación (token caducado o acceso recién cambiado) y, si sigue,
+  // muestra el estado "sin acceso". Devuelve la Response tal cual.
+  async function apiFetch(url, opts) {
+    let used = null;
+    const send = async (force) => {
+      used = await apiToken(force);
+      const o = Object.assign({}, opts || {});
+      o.headers = Object.assign({}, o.headers || {}, { Authorization: "Bearer " + used });
+      return fetch(url, o);
+    };
+    let res = await send(false);
+    if ((res.status === 401 || res.status === 403) && !DEMO) {
+      // Si otra llamada ya lo renovó, basta con usar el nuevo; si no, se fuerza.
+      const fresh = svc && svc.token !== used;
+      if (!fresh) clearServiceToken();
+      res = await send(!fresh);
+      if (res.status === 401 || res.status === 403) denyAccess();
+    }
+    return res;
   }
 
   const money = (v, cur) => {
@@ -139,15 +228,27 @@
     try { st = await aula("GET", "/quant/me"); }
     catch (e) {
       if (e.status === 401) { clearToken(); goLogin(); return null; }
-      document.body.innerHTML = '<div style="color:var(--red-soft);font-family:var(--font, system-ui);padding:40px">No se pudo contactar el Aula Virtual. Intenta de nuevo en un momento.</div>';
+      showFatal("No se pudo contactar el Aula Virtual. Intenta de nuevo en un momento.");
       return null;
     }
     if (!st.has_access) { showPaywall(st); return null; }
+    // El backend de datos solo acepta el token de servicio: lo pedimos ya, así
+    // un acceso recién vencido (403 del Aula) cae aquí en el paywall.
+    try { await serviceToken(true); }
+    catch (e) {
+      if (e.status === 401) { clearToken(); goLogin(); return null; }
+      if (e.status === 403) { showPaywall(Object.assign({}, st, { has_access: false })); return null; }
+      showFatal("No se pudo contactar el Aula Virtual. Intenta de nuevo en un momento.");
+      return null;
+    }
     return st;   // { user, has_access, access_until, lifetime, price, currency, days }
   }
 
   window.PLAuth = {
+    // headers()/authHeaders() llevan el JWT de SESIÓN: solo para la API del Aula.
+    // Al backend de datos se llama con apiFetch() (token de servicio en memoria).
     AULA, API_BASE, getToken, setToken, clearToken, headers, authHeaders: headers,
     aula, login, guard, logout, goLogin, showPaywall,
+    apiFetch, serviceToken, clearServiceToken,
   };
 })();

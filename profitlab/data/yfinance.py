@@ -91,12 +91,14 @@ def spot(ticker: str) -> float:
 
 
 def intraday_bars(ticker: str, interval: str = "1m", period: str = "1d",
-                  keep_tz: bool = False) -> pd.DataFrame:
+                  keep_tz: bool = False, timeout: float | None = None) -> pd.DataFrame:
     """Velas [ts, open, high, low, close, volume]. `ts` es la hora local de la
     bolsa SIN zona; con keep_tz=True conserva la zona de la bolsa (el Terminal
-    la necesita para pasar forex/cripto/europeos a un reloj común)."""
+    la necesita para pasar forex/cripto/europeos a un reloj común).
+    `timeout` (s): tope de la petición (el Terminal reparte su presupuesto)."""
     yf = _yf()
-    df = yf.Ticker(_sym(ticker)).history(period=period, interval=interval, auto_adjust=True)
+    kw = {"timeout": timeout} if timeout else {}
+    df = yf.Ticker(_sym(ticker)).history(period=period, interval=interval, auto_adjust=True, **kw)
     if df.empty:
         raise RuntimeError(f"No intraday bars for {ticker!r}")
     idx = pd.to_datetime(df.index)

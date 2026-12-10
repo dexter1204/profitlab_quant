@@ -35,9 +35,12 @@ _HEADERS = {
 
 
 def intraday_bars(ticker: str, interval: str = "1m", period: str = "1d",
-                  keep_tz: bool = False) -> pd.DataFrame:
+                  keep_tz: bool = False, timeout: float | None = None) -> pd.DataFrame:
     """keep_tz=True: `ts` con la zona de la bolsa (exchangeTimezoneName), con
-    el horario de verano correcto en todo el historial."""
+    el horario de verano correcto en todo el historial. `timeout` (s): tope
+    TOTAL entre los dos hosts (por defecto 15 s por host, como antes)."""
+    import time as _time
+    deadline = _time.monotonic() + timeout if timeout else None
     sym = _sym(ticker)
     params = {
         "interval": interval,
@@ -47,8 +50,11 @@ def intraday_bars(ticker: str, interval: str = "1m", period: str = "1d",
     last_err: Exception | None = None
     for host in _HOSTS:
         url = f"{host}/v8/finance/chart/{sym}"
+        left = 15.0 if deadline is None else deadline - _time.monotonic()
+        if left <= 0.5:
+            break
         try:
-            resp = requests.get(url, params=params, headers=_HEADERS, timeout=15)
+            resp = requests.get(url, params=params, headers=_HEADERS, timeout=min(15.0, left))
         except requests.RequestException as e:  # network / timeout
             last_err = e
             continue

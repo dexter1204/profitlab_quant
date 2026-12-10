@@ -60,9 +60,13 @@ def test_plain_session_token_is_denied_when_aula_unreachable():
     assert e.value.status_code == 403
 
 
-def test_plain_session_token_allowed_only_in_transition_mode(monkeypatch):
+def test_transition_flag_no_longer_opens_the_api(monkeypatch):
+    # AULA_ALLOW_SESSION_TOKENS=1 (activo en Render) dejaba entrar a cualquier
+    # usuario registrado, incluso con el acceso vencido. Ya no tiene efecto.
     monkeypatch.setenv("AULA_ALLOW_SESSION_TOKENS", "1")
-    assert _call(_jwt({"sub": "u1"}))["id"] == "u1"
+    with pytest.raises(HTTPException) as e:
+        _call(_jwt({"sub": "u1"}))
+    assert e.value.status_code == 403
 
 
 def test_remote_answer_still_honored_for_session_tokens(monkeypatch):
