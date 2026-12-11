@@ -71,8 +71,23 @@ NAMES = {
     "US02Y": "Bono EE. UU. 2 años", "US10Y": "Bono EE. UU. 10 años", "US30Y": "Bono EE. UU. 30 años",
 }
 
-# Símbolos de la matriz de correlaciones y cómo se transforman.
+# Qué es exactamente cada serie (no es lo mismo el spot que un futuro continuo).
+INSTRUMENT_INFO = {
+    "XAUUSD": ("futuro_continuo", "Futuro del oro (COMEX), primer vencimiento: no es el spot; cotiza con "
+                                  "prima sobre el contado y la serie salta en cada cambio de contrato."),
+    "WTI": ("futuro_continuo", "Futuro WTI (NYMEX), primer vencimiento; la serie salta en cada cambio de contrato."),
+    "BRENT": ("futuro_continuo", "Futuro Brent (ICE), primer vencimiento; la serie salta en cada cambio de contrato."),
+    "NAS100": ("indice_contado", "Índice al contado (no el futuro ni un CFD); solo horario regular de NY."),
+    "US30": ("indice_contado", "Índice al contado (no el futuro ni un CFD); solo horario regular de NY."),
+    "SPX500": ("indice_contado", "Índice al contado (no el futuro ni un CFD); solo horario regular de NY."),
+    "BTCUSD": ("cripto_contado", "Bitcoin al contado en USD; cotiza 24/7."),
+    "DXY": ("indice", "Índice dólar de ICE (DXY), no un ETF."),
+}
+
+# Símbolos de la matriz de correlaciones y cómo se transforman. CORR_SYMBOLS es
+# la selección por defecto; CORR_ALLOWED, lo que se puede pedir con `symbols`.
 CORR_SYMBOLS = ("XAUUSD", "DXY", "US10Y", "US02Y", "WTI", "NAS100", "US30", "BTCUSD")
+CORR_ALLOWED = CORR_SYMBOLS + ("US30Y", "SPX500", "BRENT")
 YIELD_SYMBOLS = {"US02Y": "2Y", "US10Y": "10Y", "US30Y": "30Y"}   # → plazo oficial
 CORR_WINDOWS = (20, 60, 120, 250)
 CORR_TFS = ("1h", "1D")
@@ -81,6 +96,7 @@ MIN_OBS = 10                         # por debajo no se publica correlación
 
 PPY_DEFAULT, PPY_CRYPTO = 252, 365
 VOL_WINDOWS = (20, 60)
+MAX_YIELD_PCT = 25.0                 # rendimiento (%) plausible de un bono del Tesoro
 DAILY_MAX_GAP = 6 * DAY              # salto máximo entre dos sesiones comunes (1D)
 
 
@@ -349,6 +365,21 @@ def _parallel(jobs: dict[str, Callable[[], object]]) -> dict[str, object]:
         return {k: f.result() for k, f in futs.items()}
 
 
+def _info(sym: str) -> dict:
+    t, note = INSTRUMENT_INFO.get(sym, (None, None))
+    return {"instrument_type": t, "instrument_note": note} if t else {}
+
+
+def closed_sessions(daily: pd.DataFrame, tz: str) -> pd.DataFrame:
+    """Quita la vela diaria de HOY (hora del mercado): aún se está formando y su
+    «cierre» es el último precio, no un cierre. Conservador: tras el cierre de la
+    sesión también se omite hasta el día siguiente."""
+    if daily is None or not len(daily):
+        return daily
+    today = (wall_now(tz) // DAY) * DAY
+    return daily[daily["time"].astype("int64") < today]
+
+
 def unavailable(sym: str, reason: str) -> dict:
     return {"symbol": sym, "name": NAMES.get(sym, sym), "available": False, "reason": reason}
 
@@ -394,9 +425,9 @@ def asset(sym: str, ppy: int = PPY_DEFAULT, history_days: int = 400, sessions: i
     last = q["last"] if q else (float(daily["close"].iloc[-1]) if daily is not None else None)
     out = {"symbol": sym, "name": NAMES.get(sym, inst.name), "available": True,
            "decimals": inst.decimals, "tz": inst.tz, "quote": q,
-           "nature": "intraday" if q else "daily"}
+           "nature": "intraday" if q else "daily", **_info(sym)}
     if daily is not None and len(daily):
-        closes = daily["close"].to_numpy(dtype=float)
+        closes = closed_sessions(daily, inst.tz)["close"].to_numpy(dtype=float)
         out["returns"] = {k: num(v, 4) for k, v in period_returns(daily, last).items()}
         if q and q["change_pct"] is not None:
             # Una sola «variación diaria» en todo el panel (y la misma que el
@@ -404,7 +435,7 @@ def asset(sym: str, ppy: int = PPY_DEFAULT, history_days: int = 400, sessions: i
             out["returns"]["1D"] = num(q["change_pct"], 4)
         out["vol"] = {f"{w}D": num(realized_vol(closes, w, ppy), 4) for w in VOL_WINDOWS}
         out["vol_def"] = {"windows": list(VOL_WINDOWS), "periods_per_year": ppy,
-                          "returns": "log", "basis": "cierres diarios"}
+                          "returns": "log", "basis": "cierres diarios de sesiones cerradas (sin la de hoy)"}
         out["range52w"] = range_52w(daily, last)
         t_last = int(daily["time"].iloc[-1])
         hist = daily[daily["time"] >= t_last - history_days * DAY]
@@ -492,6 +523,11 @@ def bonds(history_days: int = 730) -> dict:
             continue
         df15, inst = res
         q = quote_block(s, df15, inst)
+        if q and q["last"] is not None and not (0 < q["last"] < MAX_YIELD_PCT):
+            # La fuente podría cambiar a la escala ×10 (p. ej. 42.5 por 4.25 %):
+            # mejor no mostrarlo que mostrar un rendimiento falso.
+            intra[s] = unavailable(s, "Escala del rendimiento no reconocida; se omite para no mostrar un dato erróneo.")
+            continue
         rs = recent_sessions(df15, 2)
         intra[s] = {"symbol": s, "name": NAMES[s], "available": True, "nature": "intraday",
                     "unit": "Rendimiento (%)", "last": q["last"] if q else None,
@@ -508,7 +544,7 @@ def _daily_leg(sym: str, tr_df: Optional[pd.DataFrame]) -> Optional[Leg]:
         s = official_levels(tr_df, YIELD_SYMBOLS[sym]) if tr_df is not None else pd.Series(dtype=float)
         return Leg(s, "bp", "official_daily") if len(s) else None
     res = _try(bars, sym, "1D")
-    return Leg(daily_levels(res[0]), "log", "daily") if res else None
+    return Leg(daily_levels(closed_sessions(res[0], res[1].tz)), "log", "daily") if res else None
 
 
 def _hourly_leg(sym: str) -> Optional[Leg]:
@@ -563,9 +599,10 @@ def parse_corr_params(window, tf, method, symbols: str | None) -> tuple[int, str
         raise ValueError("Método no válido. Usa pearson o spearman.")
     if symbols:
         syms = tuple(dict.fromkeys(s.strip().upper() for s in symbols.split(",") if s.strip()))
-        bad = [s for s in syms if s not in CORR_SYMBOLS]
+        bad = [s for s in syms if s not in CORR_ALLOWED]
         if bad or len(syms) < 2:
-            raise ValueError(f"Símbolos no válidos. Elige al menos 2 de: {', '.join(CORR_SYMBOLS)}.")
+            raise ValueError(f"Símbolos no válidos. Elige al menos 2 de: {', '.join(CORR_ALLOWED)}.")
+        syms = tuple(s for s in CORR_ALLOWED if s in syms)   # A,B y B,A → misma clave
     else:
         syms = CORR_SYMBOLS
     return w, tf, m, syms
@@ -588,7 +625,10 @@ def correlations(window: int = 60, tf: str = "1D", method: str = "pearson",
         "alignment": ("Intersección exacta de marcas de tiempo por pares, sin rellenar huecos; "
                       + ("observaciones a cada hora en punto (cierre de la vela de 30 min), "
                          "solo saltos de 1 h." if tf == "1h" else
-                         "cierres diarios por fecha de sesión, saltos de hasta 6 días.")),
+                         "cierres diarios por fecha de sesión (solo sesiones cerradas), saltos de hasta "
+                         "6 días. Cada mercado cierra a una hora distinta (índices 16:00 NY, futuros al "
+                         "liquidar, Tesoro ~15:30 NY, cripto 00:00 UTC): entre clases de activo la "
+                         "correlación diaria tiende a subestimarse; para eso usa 1h.")),
         "disclaimer": "Correlación ≠ causalidad. Mide co-movimiento pasado, no predice.",
     }
 
@@ -638,7 +678,9 @@ def oil() -> dict:
         spread = {"label": "Brent − WTI", "unit": "USD/barril", "value": num(now_v, 4),
                   "asof": min(asofs) if asofs else None,
                   "history": [{"time": int(t), "value": round(float(r.b - r.w), 4)} for t, r in j.iterrows()],
-                  "note": "Diferencial por fecha de sesión (intersección; sin rellenar)."}
+                  "note": ("Diferencial por fecha de sesión (intersección; sin rellenar) entre los "
+                           "primeros vencimientos de cada futuro, que no tienen por qué ser el mismo "
+                           "mes: en los días de cambio de contrato el diferencial salta.")}
     return {"WTI": wti, "BRENT": brent, "spread": spread}
 
 
@@ -667,7 +709,8 @@ def _tile(sym: str) -> dict:
         return unavailable(sym, "Sin datos ahora mismo.")
     rs = recent_sessions(df, 1)
     return {"symbol": sym, "name": NAMES.get(sym, inst.name), "available": True, "nature": "intraday",
-            "decimals": inst.decimals, "unit": "precio", **{k: q[k] for k in ("last", "change", "change_pct", "asof")},
+            "decimals": inst.decimals, "unit": "precio", **_info(sym),
+            **{k: q[k] for k in ("last", "change", "change_pct", "asof")},
             "spark": [round(float(v), 6) for v in rs["close"].to_numpy(dtype=float)][-120:]}
 
 

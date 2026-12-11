@@ -164,3 +164,34 @@ def test_analyze_declara_el_flip_como_estimado(monkeypatch):
         main._META.reset(token)
     assert out["levels"]["gamma_flip"] is not None
     assert "gamma_flip" in est and "estimado" in est["gamma_flip"].lower()
+
+
+# ── Market Data Light (Fase 3) ──────────────────────────────────────────────
+from profitlab import market_light as ml
+
+
+def test_correlaciones_orden_canonico_y_simbolos_ampliados():
+    a = ml.parse_corr_params("60", "1D", "pearson", "btcusd,XAUUSD")
+    b = ml.parse_corr_params("60", "1D", "pearson", "XAUUSD,BTCUSD")
+    assert a == b and a[3] == ("XAUUSD", "BTCUSD")
+    assert ml.parse_corr_params("60", "1D", "pearson", "SPX500,US30Y,BRENT")[3] == ("US30Y", "SPX500", "BRENT")
+    import pytest
+    with pytest.raises(ValueError):
+        ml.parse_corr_params("60", "1D", "pearson", "XAUUSD,FOO")
+
+
+def test_vela_diaria_de_hoy_se_excluye(monkeypatch):
+    now = 1_797_000_000                               # wall-clock en segundos
+    monkeypatch.setattr(ml, "wall_now", lambda tz, now_=None: now)
+    today = (now // ml.DAY) * ml.DAY
+    daily = pd.DataFrame({"time": [today - 2 * ml.DAY, today - ml.DAY, today],
+                          "close": [100.0, 101.0, 150.0]})
+    out = ml.closed_sessions(daily, "America/New_York")
+    assert out["time"].tolist() == [today - 2 * ml.DAY, today - ml.DAY]
+
+
+def test_activo_declara_el_tipo_de_instrumento():
+    assert ml._info("XAUUSD")["instrument_type"] == "futuro_continuo"
+    assert "no es el spot" in ml._info("XAUUSD")["instrument_note"]
+    assert ml._info("NAS100")["instrument_type"] == "indice_contado"
+    assert ml._info("FOO") == {}
