@@ -108,16 +108,36 @@ def put_wall(gex: pd.DataFrame, spot: float, band_pct: float = 0.10) -> Optional
     return _peak_strike(below, "mag")
 
 
+# Métodos del gamma flip, de más a menos fiable (texto para el cliente).
+GAMMA_FLIP_METHODS = {
+    "net_band": "cruce de la GEX neta acumulada por strike dentro de ±10% del spot",
+    "per_strike": "cambio de signo de la GEX por strike cerca del spot (la neta no vuelve a cero)",
+    "net_full": "cruce de la GEX neta acumulada en todo el rango de strikes (fuera de ±10%)",
+}
+
+
+def gamma_flip_with_method(gex: pd.DataFrame, spot: Optional[float] = None
+                           ) -> tuple[Optional[float], Optional[str]]:
+    """Gamma flip y el método que lo produjo (clave de GAMMA_FLIP_METHODS).
+
+    Es una estimación: interpola la GEX por strike calculada con el spot actual,
+    no re-valora la cadena a cada nivel de precio (el «zero gamma» re-preciado),
+    y depende de dónde se corta la banda."""
+    for key, kw in (("net_band", dict(spot=spot, cumulative=True)),
+                    ("per_strike", dict(spot=spot, cumulative=False)),
+                    ("net_full", dict(spot=None, cumulative=True))):
+        v = _zero_crossing(gex, "gex", **kw)
+        if v is not None:
+            return v, key
+    return None, None
+
+
 def gamma_flip(gex: pd.DataFrame, spot: Optional[float] = None) -> Optional[float]:
     """Zero-gamma level. Try the classic net (cumulative) crossing first;
     when the profile is so one-sided that the net never returns to zero,
     fall back to the per-strike ATM sign flip, then to a full-range net
     crossing. This keeps the flip populated for put-heavy index chains."""
-    return (
-        _zero_crossing(gex, "gex", spot=spot, cumulative=True)
-        or _zero_crossing(gex, "gex", spot=spot, cumulative=False)
-        or _zero_crossing(gex, "gex", spot=None, cumulative=True)
-    )
+    return gamma_flip_with_method(gex, spot)[0]
 
 
 def delta_flip(dex: pd.DataFrame, spot: Optional[float] = None) -> Optional[float]:

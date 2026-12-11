@@ -12,6 +12,8 @@ from typing import Optional
 
 import pandas as pd
 
+from . import timeutil
+
 
 def assess_chain(
     chain: Optional[pd.DataFrame],
@@ -66,13 +68,15 @@ def assess_chain(
     # Snapshot staleness: newest expiry in the past, or asof older than N days.
     try:
         if asof is not None:
-            age = (pd.Timestamp.now("UTC").tz_localize(None).normalize()
+            age = (timeutil.now_utc().tz_localize(None).normalize()
                    - pd.Timestamp(asof).tz_localize(None).normalize()).days
             if age > max_age_days:
                 warnings.append(f"Snapshot con {age} días de antigüedad.")
         exps = pd.to_datetime(chain["expiry"], errors="coerce").dropna()
         if len(exps):
-            today = pd.Timestamp.now("UTC").tz_localize(None).normalize()
+            # Fecha de Nueva York (no UTC): de 19:00 a 24:00 NY, UTC ya es el día
+            # siguiente y los vencimientos de hoy se daban por expirados.
+            today = timeutil.today_ny(timeutil.now_utc()).tz_localize(None).normalize()
             if exps.max().tz_localize(None).normalize() < today:
                 issues.append("Todos los vencimientos ya expiraron (cadena vieja).")
     except Exception:

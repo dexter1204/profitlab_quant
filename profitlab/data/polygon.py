@@ -401,6 +401,7 @@ def option_chain(
     ticker = ticker.upper()
     max_contracts = int(os.environ.get("POLYGON_MAX_STRIKES", "6000"))
     rows: list[dict] = []
+    capped = False   # se cortó por el tope de contratos (no por vencimientos completos)
     path = f"/v3/snapshot/options/{ticker}"
     params: dict = {
         "limit": 250,
@@ -449,6 +450,7 @@ def option_chain(
             })
             exp_seen.add(exp)
         if len(rows) >= max_contracts:
+            capped = True
             break
         # Ordenado por vencimiento: con max_expiries+1 vistos, el último está
         # incompleto y los anteriores ya llegaron enteros.
@@ -479,6 +481,19 @@ def option_chain(
     if df.empty:
         raise RuntimeError(f"Polygon: la cadena de {ticker!r} solo tiene vencimientos pasados")
 
+    # Corte por el tope de contratos: el último vencimiento recibido llegó a
+    # medias (la paginación va por vencimiento ascendente). Usarlo como completo
+    # sesga GEX/DEX, así que se descarta; si es el único, se conserva marcado.
+    truncated_dropped = None
+    truncated_partial = False
+    if capped:
+        last = df["expiry"].max()
+        if df["expiry"].nunique() > 1:
+            df = df[df["expiry"] != last]
+            truncated_dropped = pd.Timestamp(last).strftime("%Y-%m-%d")
+        else:
+            truncated_partial = True
+
     # IV: se descartan valores absurdos y los huecos se rellenan con la mediana
     # DEL MISMO VENCIMIENTO (documentado). Si no hay ninguna IV real, NO se
     # inventa una constante: se marca y los cálculos que la necesitan fallan
@@ -487,6 +502,8 @@ def option_chain(
     df["iv_imputed"] = df["iv"].isna()
     df["iv"] = df.groupby("expiry")["iv"].transform(lambda s: s.fillna(s.median()))
     df.attrs["iv_missing"] = bool(df["iv"].isna().all())
+    df.attrs["truncated_dropped"] = truncated_dropped
+    df.attrs["truncated_partial"] = truncated_partial
     df.attrs["spot_used"] = spot
     return df.reset_index(drop=True)
 

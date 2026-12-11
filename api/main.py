@@ -52,7 +52,7 @@ from . import hardening  # noqa: E402  — E10: límite de peticiones, ticker v�
 
 # Versión de la metodología de cálculo. Se devuelve en `meta` de cada respuesta
 # para que web/iOS/Android puedan verificar que usan el mismo motor.
-CALC_VERSION = "2026.12.03-e6"
+CALC_VERSION = "2026.12.11-f2"
 MARKET_TZ = "America/New_York"
 RTH_START, RTH_END = 9 * 60 + 30, 16 * 60   # sesión regular NYSE/Nasdaq (min. del día, hora NY)
 
@@ -181,6 +181,16 @@ def _meta_warn(msg: str) -> None:
         m["warnings"].append(msg)
 
 
+def _meta_notice(msg: str) -> None:
+    """Aviso informativo (p. ej. «NAS100 se calcula con QQQ»): se muestra, pero no
+    degrada `status`. Si fuera warning, todo proxy saldría siempre «con avisos» y
+    un dato de verdad viejo quedaría escondido detrás de la misma etiqueta."""
+    m = _META.get()
+    msg = white_label(msg)
+    if m is not None and msg not in m.setdefault("notices", []):
+        m["notices"].append(msg)
+
+
 def _meta_estimated(what: str, method: str) -> None:
     m = _META.get()
     if m is not None:
@@ -203,6 +213,7 @@ def _cached(key: str, producer):
         # Plan Options Starter de Massive: cotizaciones con 15 min de retraso.
         "data_delay_min": int(os.environ.get("PROFITLAB_DATA_DELAY_MIN", "15")),
         "warnings": [],
+        "notices": [],
         "estimated": {},
     })
     try:
@@ -356,13 +367,19 @@ def _options(symbol: str, max_expiries: int = 4, strike_pct: float | None = None
                 }
                 for w in q.get("warnings", []):
                     _meta_warn(w)
+                if chain.attrs.get("truncated_dropped"):
+                    _meta_warn(f"La cadena alcanzó el límite de contratos: se descartó el vencimiento "
+                               f"{chain.attrs['truncated_dropped']} (llegó incompleto).")
+                if chain.attrs.get("truncated_partial"):
+                    _meta_warn("La cadena alcanzó el límite de contratos: el único vencimiento "
+                               "recibido puede estar incompleto (exposición subestimada).")
                 if i > 0:
                     _meta_warn(f"{inst.options} sin datos válidos ({errors[-1]}); se usa {und}.")
                 if si.get("estimated"):
                     _meta_warn(f"Spot de {und} estimado desde opciones ({si.get('source')}), "
                                "no es el precio negociado.")
                 if inst.proxy:
-                    _meta_warn(inst.note)
+                    _meta_notice(inst.note)
             return OptCtx(inst, und, chain, spot, si.get("source", ""), q)
         except Exception as e:  # noqa: BLE001 — se reintenta con el sustituto
             errors.append(f"{und}: {e}")
@@ -486,6 +503,10 @@ def _gamma_payload(ticker: str, window: int) -> dict:
     dex = exposures.dex_by_strike(chain, ctx)
     totals = exposures.totals(chain, ctx)
     levels = metrics.key_levels(chain, gex, dex, spot).as_dict()
+    _flip, flip_method = metrics.gamma_flip_with_method(gex, spot)
+    if flip_method:
+        _meta_estimated("gamma_flip", "Gamma flip estimado: " + metrics.GAMMA_FLIP_METHODS[flip_method]
+                        + " (interpolado con el spot actual, sin re-valorar la cadena).")
     reg = regime.classify(spot, levels.get("gamma_flip"),
                           total_gex=totals.get("gex"))
 
@@ -1187,7 +1208,7 @@ def _session_bars(ticker: str, start_min: int = RTH_START, end_min: int = RTH_EN
         m["bars_symbol"] = sym
         m["bars_interval"] = interval
     if sym != inst.symbol and inst.proxy:
-        _meta_warn(inst.note)
+        _meta_notice(inst.note)
     raw = _intraday_bars_fallback(sym, interval=interval, period=period)
     if raw is None or not len(raw):
         return None
@@ -1379,7 +1400,7 @@ def _multi_session_bars(ticker: str, sessions: int):
         m["bars_symbol"] = inst.bars
         m["bars_interval"] = "5m"
     if inst.proxy:
-        _meta_warn(inst.note)
+        _meta_notice(inst.note)
     period = "1mo" if sessions <= 15 else "3mo"
     raw = _intraday_bars_fallback(inst.bars, interval="5m", period=period)
     if raw is None or not len(raw):
@@ -1750,7 +1771,7 @@ def _price_bars_symbol(ticker: str) -> tuple[str, "instruments.Instrument"]:
         m["instrument"] = m.get("instrument") or inst.to_dict()
         m["bars_symbol"] = sym
     if inst.proxy:
-        _meta_warn(inst.note)
+        _meta_notice(inst.note)
     if not inst.bars:
         _meta_warn(f"{inst.symbol} no tiene volumen: se mide la volatilidad realizada del propio índice.")
     return sym, inst
@@ -2179,7 +2200,7 @@ def orderflow(ticker: str,
             m["bars_interval"] = "1m"
             m["method"] = ofmod.METHOD
         if inst.proxy:
-            _meta_warn(inst.note)
+            _meta_notice(inst.note)
         _meta_estimated("order_flow", ofmod.METHOD)
         raw = _intraday_bars_fallback(sym, interval="1m", period="5d")
         if raw is None or not len(raw):

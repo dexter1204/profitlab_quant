@@ -1,6 +1,6 @@
 # Metodología del motor cuantitativo ProfitLab
 
-Versión de cálculo: **`2026.11.26-pro15b`** (se devuelve en `meta.calc_version` de cada respuesta).
+Versión de cálculo: **`2026.12.11-f2`** (se devuelve en `meta.calc_version` de cada respuesta).
 Todos los cálculos se hacen en este backend; web, iOS y Android solo dibujan lo que devuelve la API, así que las cifras son idénticas en las tres plataformas.
 
 ## Flujo de datos
@@ -228,3 +228,11 @@ Cierres diarios reales del precio que ve el trader (referencia D3, p. ej. ^NDX; 
 ## Pruebas
 
 `tests/test_motor_auditoria.py` (26 pruebas con datos fijos y reproducibles): instrumentos, zona horaria, filtros de la cadena, IV sin constantes, sesión, aislamiento entre activos y caché, cálculo manual de una celda DEX, linealidad en el OI, Volume Profile, HVN/LVN, Volatility Drift contra la fórmula, Net Drift contra los totales y agrupación de strikes. `tests/test_entregable2.py` (espectro y Delta Surface) y `tests/test_entregable3.py` (23 pruebas: reparto proporcional, métodos, rejilla anclada, POC en desarrollo sin mirar al futuro, perfiles por sesión, equivalente CFD, caché acotada, retornos sin hueco nocturno, RV desde la primera vela, z-score en la misma franja, HV y Parkinson, VIX, VWAP y multiplicador en la prima, curva estimada, estados sin volumen y muestras observadas). `tests/test_entregable6.py` (griegas contra QuantLib y Hull, unidades y convención de las exposiciones, forward por paridad, smile sin IV imputada ni extrapolación, vol forward, vencimiento constante, snapshots y comparación solo con lo guardado). Ejecutar con `pytest -q`.
+
+## Cambios 2026.12.11-f2 (Fase 2 de la auditoría)
+
+- **Fecha de mercado en Nueva York para la cadena vieja.** `dataquality` comparaba los vencimientos con la fecha UTC: de 19:00 a 24:00 (NY) daba por expirados los de hoy y rechazaba la cadena. Ahora usa `timeutil.today_ny(timeutil.now_utc())`, el mismo reloj que el resto del motor.
+- **Cadena cortada por el tope de contratos** (`POLYGON_MAX_STRIKES`). Si la paginación se detiene por el tope, el último vencimiento recibido llegó a medias: se descarta (o, si es el único, se conserva marcado) y `meta.warnings` lo dice. Antes se usaba como completo y sesgaba GEX/DEX (SPX con muchos vencimientos).
+- **Proxies sin «con avisos» permanente.** La nota «NAS100 se calcula con QQQ» va a `meta.notices` (informativa) en vez de `meta.warnings`; `status` solo pasa a `degraded` por problemas reales del dato.
+- **Gamma flip declarado como estimación** en `meta.estimated.gamma_flip`, con el método que lo produjo (neto en ±10%, por strike o neto en todo el rango). Es una interpolación con el spot actual, no un «zero gamma» re-valorado.
+
